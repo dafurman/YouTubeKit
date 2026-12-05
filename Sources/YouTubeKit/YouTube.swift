@@ -45,6 +45,16 @@ public class YouTube {
         }
     }
 
+    /// Caption tracks listed in the video's player response, in YouTube's order.
+    ///
+    /// Fetch one with `CaptionTrack.json3Data()`.
+    /// - Note: Currently doesn't respect `method` set. It always uses `.local`
+    public var captionTracks: [CaptionTrack] {
+        get async throws {
+            CaptionTrack.tracks(from: try await videoInfos)
+        }
+    }
+
     public let videoID: String
     
     var watchURL: URL {

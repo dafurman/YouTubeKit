@@ -188,11 +188,12 @@ class InnerTube {
         let videoDetails: VideoDetails?
         let adSlots: [AdSlot]?
         let adPlacements: [AdPlacement]?
+        let captions: Captions?
         /// YouTube counts the preroll waiting period from when it sent this response.
         let receivedAt: Date
 
         private enum CodingKeys: String, CodingKey {
-            case playabilityStatus, streamingData, videoDetails, adSlots, adPlacements
+            case playabilityStatus, streamingData, videoDetails, adSlots, adPlacements, captions
         }
 
         init(from decoder: Decoder) throws {
@@ -203,7 +204,37 @@ class InnerTube {
             // ads only delay stream availability, so an unexpected ad format must not break extraction
             adSlots = try? container.decodeIfPresent([AdSlot].self, forKey: .adSlots)
             adPlacements = try? container.decodeIfPresent([AdPlacement].self, forKey: .adPlacements)
+            // captions are optional extras, so an unexpected format must not break extraction either
+            captions = try? container.decodeIfPresent(Captions.self, forKey: .captions)
             receivedAt = Date()
+        }
+
+        struct Captions: Decodable {
+            let playerCaptionsTracklistRenderer: TracklistRenderer?
+
+            struct TracklistRenderer: Decodable {
+                let captionTracks: [Track]?
+            }
+
+            struct Track: Decodable {
+                let baseUrl: String
+                let name: Name?
+                let languageCode: String
+                let kind: String?
+            }
+
+            struct Name: Decodable {
+                let simpleText: String?
+                let runs: [Run]?
+
+                struct Run: Decodable {
+                    let text: String
+                }
+
+                var text: String? {
+                    simpleText ?? runs.map { $0.map(\.text).joined() }
+                }
+            }
         }
 
         struct PlayabilityStatus: Decodable {
