@@ -137,7 +137,7 @@ class SignatureSolver {
     
     // MARK: - Public
     
-    struct SolveRequest {
+    struct SolveRequest: Equatable {
         var nInputs: [String]
         var sigInputs: [String]
     }
@@ -147,6 +147,15 @@ class SignatureSolver {
         let sigMap: [String: String]
     }
     
+    /// Preprocesses the player without solving anything and saves the result in `store`.
+    func preprocess(into store: any PreprocessedPlayerStore) throws {
+        let input = Input(type: .player, player: playerJS, preprocessed_player: nil, requests: [], output_preprocessed: true)
+        guard let preprocessed = try solve(with: input).preprocessed_player else {
+            throw SignatureSolverError.evaluationFailed
+        }
+        store.save(preprocessed, forKey: PreprocessedPlayer.key(for: playerJS))
+    }
+
     func batchSolve(request: SolveRequest) throws -> SolveResponse {
 
         let requests = [

@@ -415,38 +415,53 @@ class Extraction {
     }
     
 #if canImport(JavaScriptCore)
-    /// apply the decrypted signature to the stream manifest
-    class func applySignature(streamManifest: inout [InnerTube.StreamingData.Format], videoInfo: InnerTube.VideoInfo, js: String) throws {
+    /// The n and sig challenges in one or more stream manifests, deduplicated, so a single solve answers them all.
+    ///
+    /// Every InnerTube client's answer is solved with the same player JS, so one solve for all of them gives the same
+    /// results as one solve each, at the cost of one player parse instead of several.
+    class func signatureRequest(for streamManifests: [[InnerTube.StreamingData.Format]]) -> SignatureSolver.SolveRequest {
         var sigInputs: [String] = []
         var nInputs: [String] = []
+        var seenSig = Set<String>()
+        var seenN = Set<String>()
 
-        // First pass: collect all inputs
-        for stream in streamManifest {
-            if let url = stream.url {
-                guard let urlComponents = URLComponents(string: url) else { continue }
+        for stream in streamManifests.joined() {
+            guard let url = stream.url, let urlComponents = URLComponents(string: url) else { continue }
 
-                let signatureFound = url.contains("signature") || (stream.s == nil && (url.contains("&sig=") || url.contains("&lsig=")))
+            let signatureFound = url.contains("signature") || (stream.s == nil && (url.contains("&sig=") || url.contains("&lsig=")))
 
-                if !signatureFound {
-                    if let cipheredSignature = stream.s {
-                        sigInputs.append(cipheredSignature)
-                    }
-                }
+            if !signatureFound, let cipheredSignature = stream.s, seenSig.insert(cipheredSignature).inserted {
+                sigInputs.append(cipheredSignature)
+            }
 
-                if let initialN = urlComponents.queryItems?["n"] {
-                    nInputs.append(initialN)
-                }
+            if let initialN = urlComponents.queryItems?["n"], seenN.insert(initialN).inserted {
+                nInputs.append(initialN)
             }
         }
+        return SignatureSolver.SolveRequest(nInputs: nInputs, sigInputs: sigInputs)
+    }
 
-        // Batch solve all signatures and n-parameters
-        let request = SignatureSolver.SolveRequest(nInputs: nInputs, sigInputs: sigInputs)
+    /// Solves `request` with the player `js`. A request with nothing to solve returns at once, without building a
+    /// solver (which parses the whole player JS, over a second and 100 MB).
+    class func solveSignatures(_ request: SignatureSolver.SolveRequest, js: String) throws -> SignatureSolver.SolveResponse {
+        if request.nInputs.isEmpty && request.sigInputs.isEmpty {
+            return SignatureSolver.SolveResponse(nMap: [:], sigMap: [:])
+        }
         // The pool frees the solver's JavaScriptCore context and heap (over 100 MB) as soon as it is done, rather
         // than whenever the calling thread's pool drains, which can hold several solvers' heaps at once.
-        let response = try autoreleasepool {
+        return try autoreleasepool {
             try SignatureSolver(js: js).batchSolve(request: request)
         }
+    }
 
+    /// apply the decrypted signature to the stream manifest
+    class func applySignature(streamManifest: inout [InnerTube.StreamingData.Format], videoInfo: InnerTube.VideoInfo, js: String) throws {
+        let response = try solveSignatures(signatureRequest(for: [streamManifest]), js: js)
+        applySignature(streamManifest: &streamManifest, response: response)
+    }
+
+    /// Applies solved signatures to the stream manifest, removing streams whose challenges have no answer.
+    class func applySignature(streamManifest: inout [InnerTube.StreamingData.Format], response: SignatureSolver.SolveResponse) {
         var invalidStreamIndices = [Int]()
 
         // Second pass: apply results

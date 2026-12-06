@@ -14,13 +14,8 @@ public class YouTube {
     private var _js: String?
     private var _jsURL: URL?
     
-#if swift(>=5.10)
-    nonisolated(unsafe) private static var __js: String? // caches js between calls
-    nonisolated(unsafe) private static var __jsURL: URL?
-#else
-    private static var __js: String? // caches js between calls
-    private static var __jsURL: URL?
-#endif
+    /// Caches the player JS between `YouTube` instances, which may run on several threads at once.
+    static let playerCache = PlayerJSCache()
     
     private var _videoInfos: [InnerTube.VideoInfo]?
     
@@ -200,13 +195,13 @@ public class YouTube {
             
             let jsURL = try await jsURL
             
-            if YouTube.__jsURL != jsURL {
-                let (data, _) = try await URLSession.shared.data(from: jsURL)
-                _js = String(data: data, encoding: .utf8) ?? ""
-                YouTube.__js = _js
-                YouTube.__jsURL = jsURL
+            if let cached = YouTube.playerCache.js(for: jsURL) {
+                _js = cached
             } else {
-                _js = YouTube.__js
+                let (data, _) = try await URLSession.shared.data(from: jsURL)
+                let downloaded = String(data: data, encoding: .utf8) ?? ""
+                YouTube.playerCache.store(downloaded, for: jsURL)
+                _js = downloaded
             }
             return _js!
         }
@@ -255,44 +250,47 @@ public class YouTube {
                     var streams = [Stream]()
                     var existingITags = Set<Int>()
                     
-                    func process(videoInfo: InnerTube.VideoInfo) async throws {
-                        guard let streamingData = videoInfo.streamingData else { return }
-                        
-                        var streamManifest = Extraction.applyDescrambler(streamData: streamingData)
-                        
+                    // Solves every client's challenges at once: they share one player, and each solve parses it whole.
+                    func process(videoInfos: [InnerTube.VideoInfo]) async throws {
+                        var manifests = videoInfos.compactMap { videoInfo in
+                            videoInfo.streamingData.map { (videoInfo: videoInfo, streamManifest: Extraction.applyDescrambler(streamData: $0)) }
+                        }
+                        let request = Extraction.signatureRequest(for: manifests.map(\.streamManifest))
+                        let response: SignatureSolver.SolveResponse
                         do {
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: js)
+                            response = try await Extraction.solveSignatures(request, js: js)
                         } catch {
                             // to force an update to the js file, we clear the cache and retry
                             _js = nil
                             _jsURL = nil
-                            YouTube.__js = nil
-                            YouTube.__jsURL = nil
-                            try await Extraction.applySignature(streamManifest: &streamManifest, videoInfo: videoInfo, js: js)
+                            YouTube.playerCache.clear()
+                            response = try await Extraction.solveSignatures(request, js: js)
                         }
                         
-                        // filter out dubbed audio tracks
-                        streamManifest = Extraction.filterOutDubbedAudio(streamManifest: streamManifest)
-                        
-                        let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: videoInfo.streamsAvailableAt) }
-                        
-                        // make sure only one stream per itag exists
-                        for stream in newStreams {
-                            if existingITags.insert(stream.itag.itag).inserted {
-                                streams.append(stream)
+                        for index in manifests.indices {
+                            Extraction.applySignature(streamManifest: &manifests[index].streamManifest, response: response)
+                            
+                            // filter out dubbed audio tracks
+                            let streamManifest = Extraction.filterOutDubbedAudio(streamManifest: manifests[index].streamManifest)
+                            let availableAt = manifests[index].videoInfo.streamsAvailableAt
+                            let newStreams = streamManifest.compactMap { try? Stream(format: $0, availableAt: availableAt) }
+                            
+                            // make sure only one stream per itag exists
+                            for stream in newStreams {
+                                if existingITags.insert(stream.itag.itag).inserted {
+                                    streams.append(stream)
+                                }
                             }
                         }
                     }
                     
-                    for videoInfo in videoInfos {
-                        try await process(videoInfo: videoInfo)
-                    }
+                    try await process(videoInfos: videoInfos)
                     
                     // if no progressive (audio+video) tracks were found, try to do one more call to maybe get them
                     if !streams.contains(where: { $0.includesVideoAndAudioTrack }) {
                         if let videoInfo = try? await loadAdditionalVideoInfos(forClient: .mediaConnectFrontend), videoInfo.streamingData != nil {
                             os_log("Found no progressive streams. Called mediaConnectFrontend client to get additional video infos", log: log, type: .info)
-                            try await process(videoInfo: videoInfo)
+                            try await process(videoInfos: [videoInfo])
                         }
                     }
                     
