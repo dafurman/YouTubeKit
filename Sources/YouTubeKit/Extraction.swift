@@ -417,8 +417,6 @@ class Extraction {
 #if canImport(JavaScriptCore)
     /// apply the decrypted signature to the stream manifest
     class func applySignature(streamManifest: inout [InnerTube.StreamingData.Format], videoInfo: InnerTube.VideoInfo, js: String) throws {
-        let solver = try SignatureSolver(js: js)
-
         var sigInputs: [String] = []
         var nInputs: [String] = []
 
@@ -443,7 +441,11 @@ class Extraction {
 
         // Batch solve all signatures and n-parameters
         let request = SignatureSolver.SolveRequest(nInputs: nInputs, sigInputs: sigInputs)
-        let response = try solver.batchSolve(request: request)
+        // The pool frees the solver's JavaScriptCore context and heap (over 100 MB) as soon as it is done, rather
+        // than whenever the calling thread's pool drains, which can hold several solvers' heaps at once.
+        let response = try autoreleasepool {
+            try SignatureSolver(js: js).batchSolve(request: request)
+        }
 
         var invalidStreamIndices = [Int]()
 

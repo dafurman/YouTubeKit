@@ -154,16 +154,39 @@ class SignatureSolver {
             Request(type: .sig, challenges: request.sigInputs)
         ]
 
+        // A saved preprocessed player skips parsing the whole player JS; fall back to that parse if it fails.
+        let store = PreprocessedPlayer.store
+        let key = store.map { _ in PreprocessedPlayer.key(for: playerJS) }
+        if let store, let key, let preprocessed = store.preprocessedPlayer(forKey: key) {
+            let input = Input(
+                type: .preprocessedPlayer,
+                player: nil,
+                preprocessed_player: preprocessed,
+                requests: requests,
+                output_preprocessed: nil
+            )
+            if let response = try? Self.maps(from: solve(with: input), requests: requests) {
+                return response
+            }
+            os_log("preprocessed player failed, preprocessing again", log: Self.log, type: .info)
+        }
+
         let input = Input(
             type: .player,
             player: self.playerJS,
             preprocessed_player: nil,
             requests: requests,
-            output_preprocessed: false
+            output_preprocessed: store != nil
         )
 
         let response = try solve(with: input)
+        if let store, let key, let preprocessed = response.preprocessed_player {
+            store.save(preprocessed, forKey: key)
+        }
+        return try Self.maps(from: response, requests: requests)
+    }
 
+    private static func maps(from response: Response, requests: [Request]) throws -> SolveResponse {
         var nMap: [String: String] = [:]
         var sigMap: [String: String] = [:]
 
