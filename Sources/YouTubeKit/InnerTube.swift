@@ -149,12 +149,13 @@ class InnerTube {
         ]
     }
     
-    private func callAPI<D: Encodable, T: Decodable>(endpoint: String, query: [URLQueryItem], object: D) async throws -> T {
+    private func callAPI<D: Encodable, T: Decodable>(endpoint: String, query: [URLQueryItem], object: D, requiringSuccess: Bool = false) async throws -> T {
         let data = try JSONEncoder().encode(object)
-        return try await callAPI(endpoint: endpoint, query: query, data: data)
+        return try await callAPI(endpoint: endpoint, query: query, data: data, requiringSuccess: requiringSuccess)
     }
     
-    private func callAPI<T: Decodable>(endpoint: String, query: [URLQueryItem], data: Data) async throws -> T {
+    /// With `requiringSuccess`, a response whose status isn't 2xx throws `YouTubeKitError.extractError` instead of being decoded.
+    private func callAPI<T: Decodable>(endpoint: String, query: [URLQueryItem], data: Data, requiringSuccess: Bool = false) async throws -> T {
         
         // TODO: handle oauth case
         
@@ -177,7 +178,10 @@ class InnerTube {
         
         // TODO: handle oauth auth case again
         
-        let (responseData, _) = try await URLSession.shared.data(for: request)
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        if requiringSuccess, let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
+            throw YouTubeKitError.extractError
+        }
         
         return try JSONDecoder().decode(T.self, from: responseData)
     }
@@ -332,21 +336,21 @@ class InnerTube {
         return try await callAPI(endpoint: endpoint, query: query, object: request)
     }
     
-    // TODO: change result type
-    func search(query: String, continuation: String? = nil) async throws -> [String: String] {
-        
+    /// Searches YouTube like the web client's search page. `params` narrows the search, e.g. `SearchResponse.videosOnly`.
+    /// Throws `YouTubeKitError.extractError` when YouTube answers with an error status.
+    func search(query: String, params: String? = nil, continuation: String? = nil) async throws -> SearchResponse {
+
         struct SearchObject: Encodable {
             let context: Context
+            let query: String
+            let params: String?
             let continuation: String?
         }
-        
-        let query = baseParams + [
-            URLQueryItem(name: "query", value: query)
-        ]
-        let object = SearchObject(context: context, continuation: continuation)
-        return try await callAPI(endpoint: baseURL + "/search", query: query, object: object)
+
+        let object = SearchObject(context: context, query: query, params: params, continuation: continuation)
+        return try await callAPI(endpoint: baseURL + "/search", query: baseParams, object: object, requiringSuccess: true)
     }
-    
+
     // TODO: change result type
     func verifyAge(videoID: String) async throws -> [String: String] {
         
