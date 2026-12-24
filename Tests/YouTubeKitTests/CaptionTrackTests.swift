@@ -17,7 +17,8 @@ final class CaptionTrackTests: XCTestCase {
             {
               "baseUrl": "https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=srv3",
               "name": { "simpleText": "English" },
-              "languageCode": "en"
+              "languageCode": "en",
+              "isTranslatable": true
             },
             {
               "baseUrl": "https://www.youtube.com/api/timedtext?v=abc&lang=de&kind=asr",
@@ -50,6 +51,23 @@ final class CaptionTrackTests: XCTestCase {
 
         let german = try XCTUnwrap(URLComponents(url: tracks[1].json3URL, resolvingAgainstBaseURL: false))
         XCTAssertEqual(german.queryItems?.filter { $0.name == "fmt" }.map(\.value), ["json3"])
+    }
+
+    func testTracksSayWhetherYouTubeCanTranslateThem() throws {
+        let videoInfo = try JSONDecoder().decode(InnerTube.VideoInfo.self, from: Data(playerResponse.utf8))
+
+        XCTAssertEqual(CaptionTrack.tracks(from: [videoInfo]).map(\.isTranslatable), [true, false])
+    }
+
+    func testJSON3URLAsksForATranslation() throws {
+        let videoInfo = try JSONDecoder().decode(InnerTube.VideoInfo.self, from: Data(playerResponse.utf8))
+        let german = CaptionTrack.tracks(from: [videoInfo])[1]
+
+        let translated = try XCTUnwrap(URLComponents(url: german.json3URL(translatedTo: "en"), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(translated.queryItems?.first { $0.name == "tlang" }?.value, "en")
+        XCTAssertEqual(translated.queryItems?.first { $0.name == "lang" }?.value, "de")
+        XCTAssertEqual(translated.queryItems?.filter { $0.name == "fmt" }.map(\.value), ["json3"])
+        XCTAssertFalse(german.json3URL.query?.contains("tlang") ?? true)
     }
 
     func testMalformedCaptionsDoNotBreakDecoding() throws {

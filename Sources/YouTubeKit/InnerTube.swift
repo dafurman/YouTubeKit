@@ -225,6 +225,7 @@ class InnerTube {
                 let name: Name?
                 let languageCode: String
                 let kind: String?
+                let isTranslatable: Bool?
             }
 
             struct Name: Decodable {
